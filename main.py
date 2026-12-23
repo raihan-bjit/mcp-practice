@@ -14,12 +14,12 @@ load_dotenv()
 
 # Anthropic Config
 claude_model = os.getenv("CLAUDE_MODEL", "")
-anthropic_api_key = os.getenv("ANTHROPIC_API_KEY", "")
+CLAUDE_CODE_BRIDGE_URL = os.getenv("CLAUDE_CODE_BRIDGE_URL", "")
 
 
 assert claude_model, "Error: CLAUDE_MODEL cannot be empty. Update .env"
-assert anthropic_api_key, (
-    "Error: ANTHROPIC_API_KEY cannot be empty. Update .env"
+assert CLAUDE_CODE_BRIDGE_URL, (
+    "Error: CLAUDE_CODE_BRIDGE_URL cannot be empty. Update .env"
 )
 
 
