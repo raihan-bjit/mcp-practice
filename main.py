@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from contextlib import AsyncExitStack
 
 from mcp_client import MCPClient
-from core.claude import Claude
+from bridge_claude import BridgeClaude
 
 from core.cli_chat import CliChat
 from core.cli import CliApp
@@ -24,7 +24,7 @@ assert CLAUDE_CODE_BRIDGE_URL, (
 
 
 async def main():
-    claude_service = Claude(model=claude_model)
+    claude_service = BridgeClaude(model=claude_model)
 
     server_scripts = sys.argv[1:]
     clients = {}
