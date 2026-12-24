@@ -1,85 +1,174 @@
+"""
+Task Manager MCP Server
+
+Shows the three MCP server primitives from the course:
+  - Tools     -> actions the MODEL decides to call (create, update, delete tasks)
+  - Resources -> read-only data the APP pulls into context (task list, one task)
+  - Prompts   -> ready-made instructions the USER picks (e.g. /plan_day)
+"""
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.prompts import base
 from pydantic import Field
 
-mcp = FastMCP("DocumentMCP", log_level="ERROR")
+mcp = FastMCP("TaskManager", log_level="ERROR")
+
+# ---------------------------------------------------------------------------
+# Storage: a simple JSON file next to this script
+# ---------------------------------------------------------------------------
+DB_FILE = Path(__file__).parent / "tasks.json"
+
+Status = Literal["todo", "in_progress", "done"]
+Priority = Literal["low", "medium", "high"]
 
 
-docs = {
-    "deposition.md": "This deposition covers the testimony of Angela Smith, P.E.",
-    "report.pdf": "The report details the state of a 20m condenser tower.",
-    "financials.docx": "These financials outline the project's budget and expenditures.",
-    "outlook.pdf": "This document presents the projected future performance of the system.",
-    "plan.md": "The plan outlines the steps for the project's implementation.",
-    "spec.txt": "These specifications define the technical requirements for the equipment.",
-}
-
-@mcp.tool(
-    name="read_doc_contents",
-    description="Read the contents of a document and return it as a string."
-)
-def read_document(
-    doc_id: str = Field(description="Id of the document to read")
-):
-    if doc_id not in docs:
-        raise ValueError(f"Doc with id {doc_id} not found")
-    
-    return docs[doc_id]
+def _load() -> dict[str, dict]:
+    if not DB_FILE.exists():
+        return {}
+    return json.loads(DB_FILE.read_text())
 
 
-@mcp.tool(
-    name="edit_document",
-    description="Edit a document by replacing a string in the documents content with a new string."
-)
-def edit_document(
-    doc_id: str = Field(description="Id of the document that will be edited"),
-    old_str: str = Field(description="The text to replace. Must match exactly, including whitespace."),
-    new_str: str = Field(description="The new text to insert in place of the old text.")
-):
-    if doc_id not in docs:
-        raise ValueError(f"Doc with id {doc_id} not found")
-    
-    docs[doc_id] = docs[doc_id].replace(old_str, new_str)
+def _save(tasks: dict[str, dict]) -> None:
+    DB_FILE.write_text(json.dumps(tasks, indent=2))
 
-@mcp.resource(
-    "docs://documents",
-    mime_type="application/json"
-)
-def list_docs()-> list[str]:
-    return list(docs.keys())
 
-@mcp.resource(
-    "docs://documents/{doc_id}",
-    mime_type="text/plain"
-)
-def fetch_doc(doc_id: str) -> str:
-    if doc_id not in docs:
-        raise ValueError(f"Doc with id {doc_id} not found")
-    return docs[doc_id]
+def _next_id(tasks: dict[str, dict]) -> str:
+    nums = [int(k.split("-")[1]) for k in tasks] or [0]
+    return f"TASK-{max(nums) + 1}"
 
-@mcp.prompt(
-    name="format",
-    description="Rewrites the contents of the document in Markdown format."
-)
-def format_document(
-    doc_id: str = Field(description="Id of the document to format")
-) -> list[base.Message]:
-    prompt = f"""
-Your goal is to reformat a document to be written with markdown syntax.
 
-The id of the document you need to reformat is:
-<document_id>
-{doc_id}
-</document_id>
+def _get_or_raise(tasks: dict[str, dict], task_id: str) -> dict:
+    if task_id not in tasks:
+        raise ValueError(f"Task {task_id} not found")
+    return tasks[task_id]
 
-Add in headers, bullet points, tables, etc as necessary. Feel free to add in structure.
-Use the 'edit_document' tool to edit the document. After the document has been edited, respond with the final version of the doc. Don't explain your changes.
-"""
 
+# ---------------------------------------------------------------------------
+# TOOLS  (model-controlled)
+# ---------------------------------------------------------------------------
+@mcp.tool(name="create_task", description="Create a new task and return it.")
+def create_task(
+    title: str = Field(description="Short title of the task"),
+    description: str = Field(default="", description="Longer details about the task"),
+    priority: Priority = Field(default="medium", description="Task priority"),
+    due_date: str | None = Field(default=None, description="Due date in YYYY-MM-DD format"),
+) -> dict:
+    tasks = _load()
+    task_id = _next_id(tasks)
+    task = {
+        "id": task_id,
+        "title": title,
+        "description": description,
+        "priority": priority,
+        "status": "todo",
+        "due_date": due_date,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    tasks[task_id] = task
+    _save(tasks)
+    return task
+
+
+@mcp.tool(name="list_tasks", description="List tasks, optionally filtered by status and/or priority.")
+def list_tasks(
+    status: Status | None = Field(default=None, description="Only tasks with this status"),
+    priority: Priority | None = Field(default=None, description="Only tasks with this priority"),
+) -> list[dict]:
+    result = list(_load().values())
+    if status:
+        result = [t for t in result if t["status"] == status]
+    if priority:
+        result = [t for t in result if t["priority"] == priority]
+    return result
+
+
+@mcp.tool(name="update_task_status", description="Change the status of a task.")
+def update_task_status(
+    task_id: str = Field(description="ID of the task, e.g. TASK-1"),
+    status: Status = Field(description="New status"),
+) -> dict:
+    tasks = _load()
+    task = _get_or_raise(tasks, task_id)
+    task["status"] = status
+    _save(tasks)
+    return task
+
+
+@mcp.tool(name="edit_task", description="Edit the title, description, priority or due date of a task.")
+def edit_task(
+    task_id: str = Field(description="ID of the task, e.g. TASK-1"),
+    title: str | None = Field(default=None, description="New title"),
+    description: str | None = Field(default=None, description="New description"),
+    priority: Priority | None = Field(default=None, description="New priority"),
+    due_date: str | None = Field(default=None, description="New due date, YYYY-MM-DD"),
+) -> dict:
+    tasks = _load()
+    task = _get_or_raise(tasks, task_id)
+    for key, value in {
+        "title": title,
+        "description": description,
+        "priority": priority,
+        "due_date": due_date,
+    }.items():
+        if value is not None:
+            task[key] = value
+    _save(tasks)
+    return task
+
+
+@mcp.tool(name="delete_task", description="Delete a task permanently.")
+def delete_task(task_id: str = Field(description="ID of the task, e.g. TASK-1")) -> str:
+    tasks = _load()
+    _get_or_raise(tasks, task_id)
+    del tasks[task_id]
+    _save(tasks)
+    return f"Deleted {task_id}"
+
+
+# ---------------------------------------------------------------------------
+# RESOURCES  (app-controlled)
+# ---------------------------------------------------------------------------
+@mcp.resource("tasks://all", mime_type="application/json")
+def all_task_ids() -> list[str]:
+    """Direct resource: the IDs of every task (used for @-mention autocomplete)."""
+    return list(_load().keys())
+
+
+@mcp.resource("tasks://{task_id}", mime_type="application/json")
+def get_task(task_id: str) -> dict:
+    """Templated resource: full details of a single task."""
+    return _get_or_raise(_load(), task_id)
+
+
+# ---------------------------------------------------------------------------
+# PROMPTS  (user-controlled)
+# ---------------------------------------------------------------------------
+@mcp.prompt(name="plan_day", description="Build a prioritized plan for today from open tasks.")
+def plan_day() -> list[base.Message]:
     return [
-        base.UserMessage(prompt)
+        base.UserMessage(
+            "Use the list_tasks tool to fetch every task that is not done. "
+            "Then build a realistic plan for today: order tasks by priority and due date, "
+            "flag anything overdue, and suggest which task to start first. "
+            "Keep it short and use a numbered list."
+        )
     ]
-# TODO: Write a prompt to summarize a doc
+
+
+@mcp.prompt(name="break_down", description="Split one big task into smaller subtasks.")
+def break_down(task_id: str = Field(description="ID of the task to break down")) -> list[base.Message]:
+    return [
+        base.UserMessage(
+            f"Read task {task_id} with the list_tasks tool. Break it into 3-6 concrete subtasks "
+            f"and create each one with the create_task tool, keeping the same priority. "
+            f"Mention '{task_id}' in each subtask's description."
+        )
+    ]
 
 
 if __name__ == "__main__":
